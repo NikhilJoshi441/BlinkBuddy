@@ -1,0 +1,15 @@
+{
+  "eye_color": "brown",
+  "eye_size": "large",
+  "blink_interval": 1.0,
+  "dimming_intensity": 0.4,
+  "reminder_enabled": true,
+  "reminder_interval": 20.0,
+  "mouse_following": true,
+  "window_position": {
+    "x": 1574,
+    "y": 412
+  },
+  "screen_time_today": 0.016666826944444445,
+  "last_reset_date": "2025-10-23"
+}
