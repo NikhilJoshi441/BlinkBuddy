@@ -13,6 +13,7 @@ from PyQt5.QtGui import QIcon
 from blink_app import BlinkSyncApp
 
 
+
 def main():
     """Main entry point for the BlinkSync application"""
     # Enable high DPI scaling

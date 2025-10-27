@@ -1,15 +1,18 @@
 {
   "eye_color": "brown",
-  "eye_size": "large",
+  "eye_size": "medium",
   "blink_interval": 1.0,
   "dimming_intensity": 0.4,
   "reminder_enabled": true,
   "reminder_interval": 20.0,
   "mouse_following": true,
   "window_position": {
-    "x": 1574,
-    "y": 412
+    "x": 968,
+    "y": 547
   },
-  "screen_time_today": 0.016666826944444445,
-  "last_reset_date": "2025-10-23"
+  "screen_time_today": 0.15000754388888887,
+  "last_reset_date": "2025-10-27",
+  "ai_blink_prediction": true,
+  "microsaccade_enabled": true,
+  "realistic_blink_speed": true
 }

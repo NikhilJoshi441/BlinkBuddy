@@ -8,6 +8,9 @@ from PyQt5.QtCore import Qt, QTimer, QPoint, pyqtSignal, QRect, QPropertyAnimati
 from PyQt5.QtGui import (QPainter, QPen, QBrush, QColor, QFont, QCursor, 
                          QRadialGradient, QLinearGradient, QConicalGradient, QPainterPath)
 import math
+import numpy as np
+from datetime import datetime, timedelta
+from blink_analyzer import BlinkPatternAnalyzer
 
 
 class RealisticEyeWidget(QWidget):
@@ -24,13 +27,27 @@ class RealisticEyeWidget(QWidget):
         self.setCursor(Qt.OpenHandCursor)
         self.is_dragging = False
         self.config = config_manager
+        
+        # Initialize AI analyzer BEFORE setup_animation (which uses it)
+        self.blink_analyzer = BlinkPatternAnalyzer(config_manager)
+        self.last_blink_time = None
+        
+        # Setup components
         self.setup_eye()
         self.setup_animation()
         self.setup_context_menu()
+        
         # Animation state
         self.is_blinking = False
         self.blink_progress = 0.0
+        self.blink_duration_ms = 200  # Default 200ms blink
         self.last_mouse_pos = QPoint()
+        
+        # Microsaccade state
+        self.microsaccade_offset = QPoint(0, 0)
+        self.time_since_last_blink = 0.0
+        self.microsaccade_active = False
+        
         # Eye components
         self.eye_center = QPoint()
         self.eye_radius = 0
@@ -64,7 +81,7 @@ class RealisticEyeWidget(QWidget):
         self.blink_timer.timeout.connect(self.update_blink_animation)
         self.blink_timer.setInterval(16)  # ~60 FPS
         
-        # Blink interval timer
+        # Blink interval timer - uses AI to predict next blink
         self.blink_interval_timer = QTimer()
         self.blink_interval_timer.timeout.connect(self.start_blink)
         self.update_blink_interval()
@@ -73,6 +90,18 @@ class RealisticEyeWidget(QWidget):
         self.mouse_timer = QTimer()
         self.mouse_timer.timeout.connect(self.update_mouse_position)
         self.mouse_timer.setInterval(50)  # Update every 50ms
+        
+        # Microsaccade timer - simulate natural eye micro-movements
+        self.microsaccade_timer = QTimer()
+        self.microsaccade_timer.timeout.connect(self.update_microsaccade)
+        self.microsaccade_timer.setInterval(100)  # Check every 100ms
+        self.microsaccade_timer.start()
+        
+        # Time tracking timer
+        self.time_tracker = QTimer()
+        self.time_tracker.timeout.connect(self.update_time_tracking)
+        self.time_tracker.setInterval(100)  # Update every 100ms
+        self.time_tracker.start()
         
         # Pupil movement animation
         self.pupil_animation = QPropertyAnimation(self, b"pupil_offset")
@@ -144,33 +173,97 @@ class RealisticEyeWidget(QWidget):
         self.eye_center = QPoint(self.width() // 2, self.height() // 2)
         
     def update_blink_interval(self):
-        """Update blink interval based on configuration"""
-        interval = self.config.get("blink_interval", 5.0)
+        """Update blink interval using AI prediction"""
+        if self.config.get("ai_blink_prediction", True):
+            # Use AI to predict next blink interval based on learned patterns
+            interval = self.blink_analyzer.predict_next_blink_interval()
+        else:
+            # Use traditional interval from config
+            interval = self.config.get("blink_interval", 5.0)
+            
         self.blink_interval_timer.setInterval(int(interval * 1000))
         self.blink_interval_timer.start()
         
+    def update_time_tracking(self):
+        """Update time tracking for AI analysis"""
+        if self.last_blink_time:
+            self.time_since_last_blink = (datetime.now() - self.last_blink_time).total_seconds()
+        else:
+            self.time_since_last_blink += 0.1
+    
+    def update_microsaccade(self):
+        """Update microsaccade (small eye movements to prevent retinal adaptation)"""
+        if not self.config.get("microsaccade_enabled", True):
+            return
+            
+        if not self.is_blinking and self.blink_analyzer.get_microsaccade_timing(self.time_since_last_blink):
+            # Generate a small random movement
+            movement = self.blink_analyzer.get_microsaccade_magnitude()
+            
+            # Smoothly interpolate to new position
+            ease_factor = 0.15  # Smoothing factor
+            target_x = self.microsaccade_offset.x() + movement['x']
+            target_y = self.microsaccade_offset.y() + movement['y']
+            
+            # Limit movement range
+            max_range = 10
+            target_x = max(-max_range, min(max_range, target_x))
+            target_y = max(-max_range, min(max_range, target_y))
+            
+            # Smooth interpolation
+            self.microsaccade_offset.setX(int(self.microsaccade_offset.x() + (target_x - self.microsaccade_offset.x()) * ease_factor))
+            self.microsaccade_offset.setY(int(self.microsaccade_offset.y() + (target_y - self.microsaccade_offset.y()) * ease_factor))
+            
+            self.update()
+            
     def start_blink(self):
         """Start a blink animation"""
         if not self.is_blinking:
             self.is_blinking = True
             self.blink_progress = 0.0
+            
+            # Record blink event for AI analysis
+            self.blink_analyzer.record_blink()
+            self.last_blink_time = datetime.now()
+            self.time_since_last_blink = 0.0
+            
+            # Get realistic blink duration from AI (100-400ms)
+            if self.config.get("realistic_blink_speed", True):
+                self.blink_duration_ms = self.blink_analyzer.get_blink_duration()
+            else:
+                # Use fixed duration
+                self.blink_duration_ms = 200
+            
+            # Calculate frame increment for smooth animation
+            # Approx 60 FPS, so frames per blink = duration_ms / 16ms
+            num_frames = max(6, int(self.blink_duration_ms / 16))
+            
             self.blink_timer.start()
             
     def update_blink_animation(self):
         """Update blink animation progress with natural easing"""
         if self.is_blinking:
-            # Natural blink timing: faster closing, slower opening
-            if self.blink_progress < 0.5:
-                # Closing phase - faster
-                self.blink_progress += 0.15
+            # Calculate progress based on actual duration
+            # Natural blink timing: faster closing (first 40%), slower opening (last 60%)
+            frame_time = 16  # milliseconds per frame at 60fps
+            
+            if self.blink_progress < 0.4:
+                # Closing phase - faster (40% of duration)
+                progress_per_frame = 0.4 / (self.blink_duration_ms / (16 * 4))
+                self.blink_progress += progress_per_frame
             else:
-                # Opening phase - slower
-                self.blink_progress += 0.08
+                # Opening phase - slower (60% of duration)
+                progress_per_frame = 0.6 / (self.blink_duration_ms / (16 * 6))
+                self.blink_progress += progress_per_frame
                 
             if self.blink_progress >= 1.0:
                 self.blink_progress = 0.0
                 self.is_blinking = False
                 self.blink_timer.stop()
+                
+                # Schedule next blink using AI prediction
+                self.update_blink_interval()
+                
             self.update()
             
     def update_mouse_position(self):
@@ -252,6 +345,9 @@ class RealisticEyeWidget(QWidget):
         # Draw eyelids
         self.draw_eyelids(painter)
         
+        # Draw eyelashes for illustration style
+        self.draw_eyelashes(painter)
+        
     def draw_eye_shadow(self, painter):
         """Draw subtle shadow behind the eye for depth"""
         shadow_rect = QRectF(
@@ -274,7 +370,7 @@ class RealisticEyeWidget(QWidget):
         painter.drawEllipse(shadow_rect)
         
     def draw_sclera(self, painter):
-        """Draw the white sclera with subtle shading"""
+        """Draw the white sclera with bold outlines like illustration"""
         sclera_rect = QRectF(
             self.eye_center.x() - self.eye_radius,
             self.eye_center.y() - self.eye_radius,
@@ -292,22 +388,23 @@ class RealisticEyeWidget(QWidget):
         # Adjust colors based on blink state
         if self.is_blinking:
             # Darker during blink
-            sclera_gradient.setColorAt(0, QColor(240, 240, 240))
-            sclera_gradient.setColorAt(0.7, QColor(220, 220, 220))
-            sclera_gradient.setColorAt(1.0, QColor(200, 200, 200))
+            sclera_gradient.setColorAt(0, QColor(250, 250, 250))
+            sclera_gradient.setColorAt(0.7, QColor(240, 240, 240))
+            sclera_gradient.setColorAt(1.0, QColor(230, 230, 230))
         else:
             sclera_gradient.setColorAt(0, QColor(255, 255, 255))
-            sclera_gradient.setColorAt(0.7, QColor(245, 245, 245))
-            sclera_gradient.setColorAt(1.0, QColor(230, 230, 230))
+            sclera_gradient.setColorAt(0.7, QColor(250, 250, 250))
+            sclera_gradient.setColorAt(1.0, QColor(240, 240, 240))
         
         painter.setBrush(QBrush(sclera_gradient))
-        painter.setPen(QPen(QColor(200, 200, 200), 1))
+        # Thick black outline for illustration style
+        painter.setPen(QPen(QColor(0, 0, 0), 2))
         painter.drawEllipse(sclera_rect)
         
     def draw_iris(self, painter):
-        """Draw the colored iris with radial gradient"""
+        """Draw the colored iris with bold illustration style"""
         iris_radius = self.eye_radius // 2
-        iris_center = self.eye_center + self.pupil_offset
+        iris_center = self.eye_center + self.pupil_offset + self.microsaccade_offset
         
         iris_rect = QRectF(
             iris_center.x() - iris_radius,
@@ -329,21 +426,23 @@ class RealisticEyeWidget(QWidget):
         iris_gradient.setColorAt(1.0, colors["dark"])
         
         painter.setBrush(QBrush(iris_gradient))
-        painter.setPen(QPen(QColor(0, 0, 0), 1))
+        # Thick bold outline for illustration style
+        painter.setPen(QPen(QColor(0, 0, 0), 2.5))
         painter.drawEllipse(iris_rect)
         
     def draw_iris_pattern(self, painter):
-        """Draw radial pattern on iris for realistic texture"""
+        """Draw bold radial pattern on iris like illustration"""
         iris_radius = self.eye_radius // 2
-        iris_center = self.eye_center + self.pupil_offset
+        iris_center = self.eye_center + self.pupil_offset + self.microsaccade_offset
         
-        painter.setPen(QPen(QColor(0, 0, 0, 30), 0.5))
+        # Bold black lines for illustration style
+        painter.setPen(QPen(QColor(0, 0, 0, 100), 1))
         
-        # Draw radial lines
-        for i in range(0, 360, 15):
+        # Draw radial lines - more frequent for detailed pattern
+        for i in range(0, 360, 10):
             angle = math.radians(i)
-            start_radius = iris_radius * 0.3
-            end_radius = iris_radius * 0.9
+            start_radius = iris_radius * 0.25
+            end_radius = iris_radius * 0.95
             
             start_x = iris_center.x() + start_radius * math.cos(angle)
             start_y = iris_center.y() + start_radius * math.sin(angle)
@@ -353,9 +452,9 @@ class RealisticEyeWidget(QWidget):
             painter.drawLine(int(start_x), int(start_y), int(end_x), int(end_y))
             
     def draw_pupil(self, painter):
-        """Draw the black pupil"""
+        """Draw the black pupil with bold outline"""
         pupil_radius = self.eye_radius // 6
-        pupil_center = self.eye_center + self.pupil_offset
+        pupil_center = self.eye_center + self.pupil_offset + self.microsaccade_offset
         
         pupil_rect = QRectF(
             pupil_center.x() - pupil_radius,
@@ -374,19 +473,20 @@ class RealisticEyeWidget(QWidget):
         pupil_gradient.setColorAt(1.0, QColor(20, 20, 20))
         
         painter.setBrush(QBrush(pupil_gradient))
+        # No pen for smooth black pupil
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(pupil_rect)
         
     def draw_eye_highlights(self, painter):
-        """Draw glossy highlights for realistic appearance"""
+        """Draw prominent highlights like illustration style"""
         iris_radius = self.eye_radius // 2
-        iris_center = self.eye_center + self.pupil_offset
+        iris_center = self.eye_center + self.pupil_offset + self.microsaccade_offset
         
-        # Main highlight
-        highlight_radius = iris_radius // 3
+        # Large prominent highlight (like illustration) - overlapping pupil
+        highlight_radius = iris_radius // 2.5
         highlight_center = QPoint(
-            int(iris_center.x() - iris_radius * 0.3),
-            int(iris_center.y() - iris_radius * 0.3)
+            int(iris_center.x() - iris_radius * 0.35),
+            int(iris_center.y() - iris_radius * 0.35)
         )
         
         highlight_rect = QRectF(
@@ -401,19 +501,19 @@ class RealisticEyeWidget(QWidget):
             highlight_center.y(),
             highlight_radius
         )
-        highlight_gradient.setColorAt(0, QColor(255, 255, 255, 180))
-        highlight_gradient.setColorAt(0.7, QColor(255, 255, 255, 100))
+        highlight_gradient.setColorAt(0, QColor(255, 255, 255, 220))
+        highlight_gradient.setColorAt(0.7, QColor(255, 255, 255, 120))
         highlight_gradient.setColorAt(1.0, QColor(255, 255, 255, 0))
         
         painter.setBrush(QBrush(highlight_gradient))
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(highlight_rect)
         
-        # Secondary smaller highlight
-        small_highlight_radius = highlight_radius // 2
+        # Small secondary highlight (crescent shaped on pupil)
+        small_highlight_radius = iris_radius // 6
         small_highlight_center = QPoint(
-            int(iris_center.x() + iris_radius * 0.2),
-            int(iris_center.y() - iris_radius * 0.4)
+            int(iris_center.x() + iris_radius * 0.15),
+            int(iris_center.y() - iris_radius * 0.35)
         )
         
         small_highlight_rect = QRectF(
@@ -423,7 +523,16 @@ class RealisticEyeWidget(QWidget):
             small_highlight_radius * 2
         )
         
-        painter.setBrush(QBrush(QColor(255, 255, 255, 120)))
+        small_highlight_gradient = QRadialGradient(
+            small_highlight_center.x(),
+            small_highlight_center.y(),
+            small_highlight_radius
+        )
+        small_highlight_gradient.setColorAt(0, QColor(255, 255, 255, 200))
+        small_highlight_gradient.setColorAt(0.5, QColor(255, 255, 255, 100))
+        small_highlight_gradient.setColorAt(1.0, QColor(255, 255, 255, 0))
+        
+        painter.setBrush(QBrush(small_highlight_gradient))
         painter.drawEllipse(small_highlight_rect)
         
     def draw_eyelids(self, painter):
@@ -441,7 +550,7 @@ class RealisticEyeWidget(QWidget):
         self.draw_eyelid(painter, blink_factor, False)
         
     def draw_eyelid(self, painter, blink_factor, is_upper):
-        """Draw a single eyelid"""
+        """Draw a single eyelid with bold illustration style"""
         eye_rect = QRectF(
             self.eye_center.x() - self.eye_radius,
             self.eye_center.y() - self.eye_radius,
@@ -478,9 +587,61 @@ class RealisticEyeWidget(QWidget):
         skin_gradient.setColorAt(1.0, QColor(255, 200, 150))
         
         painter.setBrush(QBrush(skin_gradient))
-        painter.setPen(QPen(QColor(200, 180, 140), 1))
+        # Bold black outline for illustration style
+        painter.setPen(QPen(QColor(0, 0, 0), 2))
         painter.drawPath(path)
         
+    def draw_eyelashes(self, painter):
+        """Draw eyelashes like the illustration style"""
+        if self.is_blinking and self.blink_progress > 0.3:
+            return  # Hide lashes during heavy blink
+            
+        # Draw upper eyelashes
+        lash_count = 12
+        for i in range(lash_count):
+            # Position along eyelid
+            t = i / (lash_count - 1)
+            x = self.eye_center.x() - self.eye_radius + (2 * self.eye_radius * t)
+            
+            # Calculate eyelid curve
+            curve_offset = abs(t - 0.5) * 0.3 * self.eye_radius
+            y = self.eye_center.y() - self.eye_radius - curve_offset
+            
+            # Angle varies by position
+            angle = -30 + (t - 0.5) * 60
+            angle_rad = math.radians(angle)
+            
+            # Lash length
+            lash_length = self.eye_radius * 0.25 + np.random.uniform(-5, 5)
+            
+            # Draw lash as curved line
+            lash_end_x = x + lash_length * math.cos(angle_rad)
+            lash_end_y = y + lash_length * math.sin(angle_rad)
+            
+            painter.setPen(QPen(QColor(0, 0, 0), 1.5))
+            painter.drawLine(int(x), int(y), int(lash_end_x), int(lash_end_y))
+        
+        # Draw lower eyelashes (fewer and shorter)
+        lower_lash_count = 8
+        for i in range(lower_lash_count):
+            t = i / (lower_lash_count - 1)
+            x = self.eye_center.x() - self.eye_radius + (2 * self.eye_radius * t)
+            
+            curve_offset = abs(t - 0.5) * 0.2 * self.eye_radius
+            y = self.eye_center.y() + self.eye_radius + curve_offset
+            
+            # Lower lashes point down
+            angle = 30 - (t - 0.5) * 40
+            angle_rad = math.radians(angle)
+            
+            lash_length = self.eye_radius * 0.15 + np.random.uniform(-3, 3)
+            
+            lash_end_x = x + lash_length * math.cos(angle_rad)
+            lash_end_y = y + lash_length * math.sin(angle_rad)
+            
+            painter.setPen(QPen(QColor(0, 0, 0), 1))
+            painter.drawLine(int(x), int(y), int(lash_end_x), int(lash_end_y))
+    
     def ease_blink_progress(self, progress):
         """Apply easing function to blink progress for natural motion"""
         # Smooth step function for natural blink
